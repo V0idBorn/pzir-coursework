@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Вологість архіву — archive-01</title>
+<style>
+  body { font-family: "Segoe UI", Arial, sans-serif; margin: 20px 28px; color: #1d2733; background: #f4f6f8; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #5b6876; font-size: 13px; margin-bottom: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+  .card { background: #fff; border: 1px solid #d5dbe1; border-radius: 6px; padding: 12px 14px; }
+  .label { font-size: 12px; color: #5b6876; text-transform: uppercase; letter-spacing: .04em; }
+  .value { font-size: 28px; font-weight: 600; margin-top: 4px; }
+  .small { font-size: 12px; color: #5b6876; margin-top: 4px; line-height: 1.5; }
+  .on { color: #b34700; } .off { color: #2c6e2f; } .unknown, .pending { color: #8a6d00; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 12px; background: #e3e8ee; }
+  .panel { background: #fff; border: 1px solid #d5dbe1; border-radius: 6px; padding: 12px 14px; margin-bottom: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  th, td { text-align: left; padding: 3px 8px; border-bottom: 1px solid #e6eaee; white-space: nowrap; }
+  th { color: #5b6876; font-weight: 600; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  svg text { font-size: 11px; fill: #5b6876; }
+</style>
+</head>
+<body>
+<h1>Вологість архіву — пристрій <span id="device">archive-01</span></h1>
+<div class="sub">Правило варіанта 12: &gt; 65 %RH протягом 5 хв → осушення; &lt; 55 %RH → стоп. Оновлення кожні 5 с.</div>
+<div class="cards">
+  <div class="card"><div class="label">Відносна вологість</div><div class="value" id="humidity">—</div>
+    <div class="small" id="times"></div></div>
+  <div class="card"><div class="label">Осушувач (за ACK)</div><div class="value" id="dehumidifier">—</div>
+    <div class="small" id="rule"></div></div>
+  <div class="card"><div class="label">Остання команда</div><div class="value" id="command" style="font-size:18px">—</div>
+    <div class="small" id="commandInfo"></div></div>
+  <div class="card"><div class="label">Пристрій</div><div class="value" id="online">—</div>
+    <div class="small" id="statusInfo"></div></div>
+</div>
+<div class="panel"><div class="label">Історія (останні 100 подій)</div><svg id="chart" width="100%" height="220"></svg></div>
+<div class="row2">
+  <div class="panel"><div class="label">Події</div><table id="events"></table></div>
+  <div class="panel"><div class="label">Команди</div><table id="commands"></table>
+    <div class="label" style="margin-top:12px">Відхилені повідомлення</div><table id="rejections"></table></div>
+</div>
+<script>
+const DEVICE = "archive-01";
+const STATE_TEXT = { on: "увімкнено", off: "вимкнено", pending: "очікує ACK", unknown: "невідомо" };
+const get = (path) => fetch(path).then((r) => r.json());
+const time = (t) => (t ? t.replace("T", " ").replace(/\.\d+Z$/, "Z") : "—");
+const esc = (s) => String(s ?? "—").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+function table(id, headers, rows) {
+  document.getElementById(id).innerHTML = "<tr>" + headers.map((h) => `<th>${h}</th>`).join("") + "</tr>" +
+    rows.map((r) => "<tr>" + r.map((c) => `<td>${esc(c)}</td>`).join("") + "</tr>").join("");
+}
+
+function chart(events) {
+  const svg = document.getElementById("chart");
+  const width = svg.clientWidth, height = 220, left = 36, bottom = 20, top = 8;
+  const accepted = events.filter((e) => e.status === "accepted");
+  if (accepted.length < 2) { svg.innerHTML = ""; return; }
+  const t0 = Date.parse(accepted[0].observed_at), t1 = Date.parse(accepted.at(-1).observed_at);
+  const x = (t) => left + (width - left - 8) * (Date.parse(t) - t0) / Math.max(1, t1 - t0);
+  const y = (v) => top + (height - top - bottom) * (1 - (v - 40) / 40);   // 40..80 %RH
+  const line = (v, color) => `<line x1="${left}" x2="${width - 8}" y1="${y(v)}" y2="${y(v)}" stroke="${color}" stroke-dasharray="4 3"/>` +
+    `<text x="2" y="${y(v) + 4}">${v}</text>`;
+  const path = accepted.map((e, i) => `${i ? "L" : "M"}${x(e.observed_at).toFixed(1)},${y(e.value).toFixed(1)}`).join(" ");
+  svg.innerHTML = line(65, "#b34700") + line(55, "#2c6e2f") + line(45, "#c4ccd4") + line(75, "#c4ccd4") +
+    `<path d="${path}" fill="none" stroke="#1f5fa8" stroke-width="2"/>` +
+    `<text x="${left}" y="${height - 4}">${time(accepted[0].observed_at)}</text>` +
+    `<text x="${width - 150}" y="${height - 4}">${time(accepted.at(-1).observed_at)}</text>`;
+}
+
+async function refresh() {
+  const [state, latest, events, commands, rejections] = await Promise.all([
+    get(`/api/devices/${DEVICE}/state`), get(`/api/devices/${DEVICE}/latest`),
+    get(`/api/devices/${DEVICE}/events?limit=100`), get(`/api/devices/${DEVICE}/commands?limit=8`),
+    get(`/api/rejections?limit=5`)]);
+  const e = latest.event;
+  document.getElementById("humidity").textContent = e ? `${e.value.toFixed(1)} ${e.unit}` : "немає даних";
+  document.getElementById("times").innerHTML = e ? `observed_at ${time(e.observed_at)}<br>received_at ${time(e.received_at)}<br>` +
+    `джерело <span class="badge">${esc(e.source)}</span>, T = ${e.temperature_c ?? "—"} °C` : "";
+  const d = document.getElementById("dehumidifier");
+  d.textContent = STATE_TEXT[state.dehumidifier]; d.className = "value " + state.dehumidifier;
+  document.getElementById("rule").textContent = state.rule.humid_since
+    ? `> 65 %RH з ${time(state.rule.humid_since)}` : `рішення правила: ${state.rule.dehumidifier_on ? "увімкнути" : "вимкнути"}`;
+  const c = state.latest_command;
+  document.getElementById("command").textContent = c ? `${c.action} → ${c.status}` : "—";
+  document.getElementById("commandInfo").innerHTML = c ? `${esc(c.command_id)}<br>issued ${time(c.issued_at)}<br>ACK ${time(c.ack_at)}` : "";
+  const s = state.device_status;
+  document.getElementById("online").textContent = s ? s.state : "—";
+  document.getElementById("statusInfo").textContent = s ? `з ${time(s.reported_at)}, прошивка ${s.firmware ?? "—"}` : "";
+  chart(events);
+  table("events", ["seq", "observed_at", "%RH", "status", "event_id"],
+    events.slice(-12).reverse().map((x) => [x.seq, time(x.observed_at), x.value.toFixed(1), x.status, x.event_id.slice(0, 8)]));
+  table("commands", ["command_id", "action", "status", "issued_at", "ack_at"],
+    commands.slice().reverse().map((x) => [x.command_id, x.action, x.status, time(x.issued_at), time(x.ack_at)]));
+  table("rejections", ["received_at", "reason"], rejections.map((x) => [time(x.received_at), x.reason]));
+}
+refresh(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>

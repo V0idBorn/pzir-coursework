@@ -1,0 +1,13 @@
+# Secrets: Wi-Fi password, broker passwords, local settings
+firmware/archive_node/wifi_secrets.h
+firmware/archive_node/broker_credentials.h
+broker/credentials.env
+broker/ca.pem
+processor/settings.env
+# Runtime data
+processor/*.db
+processor/*.db-*
+runs/out/
+__pycache__/
+build/
+build-dhtcheck/
